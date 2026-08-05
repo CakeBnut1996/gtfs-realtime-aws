@@ -46,18 +46,26 @@ def run_snapshot_ingest() -> int:
     """Ingest one immediate GTFS snapshot for lightweight scheduled jobs."""
     from uuid import uuid4
 
-    from src.io.db import write_vehicle_positions
     from src.io.gtfs_client import fetch_gtfs_realtime_vehicle_positions
 
     settings = get_settings()
-    engine = build_engine(settings.database_url)
-    ensure_raw_schema(engine)
-
     ingest_run_id = f"wego-snapshot-{uuid4().hex[:10]}"
     rows = fetch_gtfs_realtime_vehicle_positions(settings.gtfs_realtime_url)
-    inserted = write_vehicle_positions(engine, rows, ingest_run_id)
 
-    logger.info("Snapshot ingest inserted %s rows.", inserted)
+    s3_bucket = os.getenv("S3_BUCKET_NAME")
+    if s3_bucket:
+        from src.io.s3_writer import write_snapshot_to_s3
+
+        write_snapshot_to_s3(s3_bucket, rows, ingest_run_id)
+        inserted = len(rows)
+    else:
+        from src.io.db import build_engine, ensure_raw_schema, write_vehicle_positions
+
+        engine = build_engine(settings.database_url)
+        ensure_raw_schema(engine)
+        inserted = write_vehicle_positions(engine, rows, ingest_run_id)
+
+    logger.info("Snapshot ingest processed %s rows.", inserted)
     return inserted
 
 
