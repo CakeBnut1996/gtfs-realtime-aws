@@ -1,0 +1,19 @@
+name: wego_realtime
+version: 1.0.0
+config-version: 2
+
+profile: wego_realtime
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+analysis-paths: ["analysis"]
+snapshot-paths: ["snapshots"]
+
+models:
+  wego_realtime:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

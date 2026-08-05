@@ -1,0 +1,34 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+# Virtual environments
+.venv
+
+# Local secrets and build artifacts
+.dlt/
+.env
+.env.*
+dbt_project/target/
+dbt_project/logs/
+.dagster/
+dbt/target/
+dbt/logs/
+
+# Terraform artifacts
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+infra/terraform/terraform.tfvars
+
+# Airflow local metadata
+airflow/logs/
+airflow/airflow.db

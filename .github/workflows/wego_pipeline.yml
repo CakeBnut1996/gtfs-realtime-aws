@@ -1,0 +1,49 @@
+name: WeGo GTFS Pipeline
+
+on:
+  schedule:
+    # 04:00 UTC = 11:00 PM CST (Nightly run)
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  nightly-insights:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Ingest GTFS snapshot to S3
+        env:
+          GTFS_REALTIME_URL: ${{ secrets.GTFS_REALTIME_URL }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+        run: uv run python -m src.orchestration.run_pipeline --mode snapshot
+
+      - name: Run nightly dbt build against Athena
+        env:
+          ATHENA_DATABASE: ${{ secrets.ATHENA_DATABASE }}
+          ATHENA_S3_STAGING_DIR: ${{ secrets.ATHENA_S3_STAGING_DIR }}
+          ATHENA_WORKGROUP: ${{ secrets.ATHENA_WORKGROUP }}
+          DBT_PROFILES_DIR: dbt/profiles
+        run: |
+          cp dbt/profiles/profiles.yml.example dbt/profiles/profiles.yml
+          uv run dbt build --project-dir dbt
