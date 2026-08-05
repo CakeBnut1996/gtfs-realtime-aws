@@ -1,0 +1,16 @@
+project_name       = "wego-gtfs"
+aws_region         = "us-east-1"
+vpc_id             = "vpc-xxxxxxxx"
+private_subnet_ids = ["subnet-aaaaaaa", "subnet-bbbbbbb"]
+
+# Optional: set explicitly or leave empty for auto-generated password.
+db_password = ""
+
+db_name           = "wego_transit"
+db_username       = "wego_admin"
+db_instance_class = "db.t4g.medium"
+db_storage_gb     = 100
+
+allowed_cidr_blocks      = ["10.0.0.0/8"]
+monthly_budget_limit_usd = 200
+budget_alert_email       = "alerts@example.com"
