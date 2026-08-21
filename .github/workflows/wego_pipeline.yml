@@ -43,8 +43,8 @@ jobs:
           REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
           REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
           # Database names are not secrets. Keep this aligned with Terraform's
-          # redshift_database_name (which defaults to "dev").
-          REDSHIFT_DBNAME: ${{ vars.REDSHIFT_DBNAME || 'dev' }}
+          # redshift_database_name.
+          REDSHIFT_DBNAME: ${{ vars.REDSHIFT_DBNAME || 'wego_analytics' }}
           DBT_PROFILES_DIR: dbt/profiles
         run: |
           cp dbt/profiles/profiles.yml.example dbt/profiles/profiles.yml

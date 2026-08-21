@@ -45,7 +45,7 @@ variable "redshift_admin_password" {
 variable "redshift_database_name" {
   description = "Database name in Redshift."
   type        = string
-  default     = "dev"
+  default     = "wego_analytics"
 }
 
 # -----------------------------------------------------------------------------
