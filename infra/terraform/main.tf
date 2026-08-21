@@ -205,6 +205,26 @@ resource "aws_iam_role_policy" "redshift_s3_policy" {
   })
 }
 
+resource "aws_security_group" "redshift_sg" {
+  name        = "${var.project_name}-redshift-sg"
+  description = "Allow inbound connections to Redshift Serverless on port 5439"
+
+  ingress {
+    description = "Redshift access"
+    from_port   = 5439
+    to_port     = 5439
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
 resource "aws_redshiftserverless_namespace" "wego" {
   namespace_name      = "${var.project_name}-namespace"
   db_name             = var.redshift_database_name
@@ -219,6 +239,7 @@ resource "aws_redshiftserverless_workgroup" "wego" {
 
   # publicly_accessible = true: Allows external connections (like GitHub Actions & local dbt CLI) to connect over the internet to port 5439.
   publicly_accessible = true
+  security_group_ids  = [aws_security_group.redshift_sg.id]
 
   # 8 RPUs: Base Redshift Processing Units (1 RPU = 16GB RAM compute block).
   # Cost Impact: Direct hourly compute cost (~$0.375 per RPU-hour in us-east-1 while queries execute).
