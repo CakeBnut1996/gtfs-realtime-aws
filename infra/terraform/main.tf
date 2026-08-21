@@ -13,6 +13,8 @@ provider "aws" {
   region = var.aws_region
 }
 
+data "aws_caller_identity" "current" {}
+
 # -----------------------------------------------------------------------------
 # Variables
 # -----------------------------------------------------------------------------
@@ -39,7 +41,6 @@ variable "redshift_admin_password" {
   description = "Admin password for Redshift Serverless."
   type        = string
   sensitive   = true
-  default     = "WegoAdmin2026!Pass"
 }
 
 variable "redshift_database_name" {
@@ -75,6 +76,81 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw_data_lifecycle" {
   }
 }
 
+resource "aws_glue_catalog_database" "raw" {
+  name = "${replace(var.project_name, "-", "_")}_raw"
+}
+
+resource "aws_glue_catalog_table" "vehicle_positions" {
+  name          = "vehicle_positions"
+  database_name = aws_glue_catalog_database.raw.name
+  table_type    = "EXTERNAL_TABLE"
+
+  parameters = {
+    EXTERNAL       = "TRUE"
+    classification = "parquet"
+  }
+
+  partition_keys {
+    name = "year"
+    type = "string"
+  }
+
+  partition_keys {
+    name = "month"
+    type = "string"
+  }
+
+  partition_keys {
+    name = "day"
+    type = "string"
+  }
+
+  partition_keys {
+    name = "hour"
+    type = "string"
+  }
+
+  storage_descriptor {
+    location      = "s3://${aws_s3_bucket.raw_data.bucket}/raw_vehicle_positions/"
+    input_format  = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+    output_format = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat"
+    compressed    = true
+
+    dynamic "columns" {
+      for_each = {
+        ingest_run_id         = "string"
+        ingestion_ts          = "string"
+        entity_id             = "string"
+        trip_id               = "string"
+        route_id              = "string"
+        start_time            = "string"
+        start_date            = "string"
+        vehicle_id            = "string"
+        vehicle_label         = "string"
+        license_plate         = "string"
+        current_stop_sequence = "int"
+        stop_id               = "string"
+        current_status        = "int"
+        vehicle_timestamp     = "bigint"
+        congestion_level      = "int"
+        occupancy_status      = "int"
+        latitude              = "double"
+        longitude             = "double"
+        bearing               = "double"
+        speed                 = "double"
+      }
+      content {
+        name = columns.key
+        type = columns.value
+      }
+    }
+
+    ser_de_info {
+      serialization_library = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+    }
+  }
+}
+
 # -----------------------------------------------------------------------------
 # 2. Kinesis Data Stream & Firehose Delivery Stream
 # -----------------------------------------------------------------------------
@@ -106,18 +182,44 @@ resource "aws_kinesis_firehose_delivery_stream" "s3_delivery" {
     role_arn   = aws_iam_role.firehose_role.arn
     bucket_arn = aws_s3_bucket.raw_data.arn
 
-    # 5 MB: Buffer size threshold in Megabytes before Firehose flushes data to S3.
-    # Cost Impact: Indirect. Larger buffers produce larger, fewer files in S3, 
-    # reducing S3 PUT request costs ($0.005/1000 requests) and improving query performance.
-    buffering_size = 5
+    # Format conversion requires at least a 64 MiB buffer. The 60-second
+    # interval still flushes low-volume transit data promptly.
+    buffering_size = 64
 
     # 60 seconds: Maximum buffer wait time in seconds (1 min) before flushing data to S3.
     # Cost Impact: Controls data latency vs cost. A shorter interval delivers fresher data to S3 
     # but creates more small files and increases S3 PUT request costs; longer intervals batch more data.
     buffering_interval = 60
 
-    prefix              = "raw_vehicle_positions/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/"
+    prefix              = "raw_vehicle_positions/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/hour=!{timestamp:HH}/"
     error_output_prefix = "errors/!{firehose:error-output-type}/"
+    compression_format  = "UNCOMPRESSED"
+
+    data_format_conversion_configuration {
+      enabled = true
+
+      input_format_configuration {
+        deserializer {
+          open_x_json_ser_de {}
+        }
+      }
+
+      output_format_configuration {
+        serializer {
+          parquet_ser_de {
+            compression = "SNAPPY"
+          }
+        }
+      }
+
+      schema_configuration {
+        role_arn      = aws_iam_role.firehose_role.arn
+        database_name = aws_glue_catalog_database.raw.name
+        table_name    = aws_glue_catalog_table.vehicle_positions.name
+        region        = var.aws_region
+        version_id    = "LATEST"
+      }
+    }
   }
 }
 
@@ -143,8 +245,8 @@ resource "aws_iam_role_policy" "firehose_policy" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = [
+        Effect = "Allow"
+        Action = [
           "s3:AbortMultipartUpload",
           "s3:GetBucketLocation",
           "s3:GetObject",
@@ -158,25 +260,39 @@ resource "aws_iam_role_policy" "firehose_policy" {
         ]
       },
       {
-        Effect   = "Allow"
-        Action   = [
+        Effect = "Allow"
+        Action = [
           "kinesis:GetRecords",
           "kinesis:GetShardIterator",
           "kinesis:DescribeStream",
           "kinesis:ListShards"
         ]
         Resource = aws_kinesis_stream.gtfs_stream.arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "glue:GetDatabase",
+          "glue:GetTable",
+          "glue:GetTableVersion",
+          "glue:GetTableVersions"
+        ]
+        Resource = [
+          "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog",
+          aws_glue_catalog_database.raw.arn,
+          aws_glue_catalog_table.vehicle_positions.arn
+        ]
       }
     ]
   })
 }
 
 # -----------------------------------------------------------------------------
-# 3. Redshift Serverless & IAM Role for S3 Ingestion
+# 3. Redshift Serverless
 # -----------------------------------------------------------------------------
 
-resource "aws_iam_role" "redshift_s3_role" {
-  name = "${var.project_name}-redshift-s3-role"
+resource "aws_iam_role" "redshift_spectrum" {
+  name = "${var.project_name}-redshift-spectrum-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -188,20 +304,36 @@ resource "aws_iam_role" "redshift_s3_role" {
   })
 }
 
-resource "aws_iam_role_policy" "redshift_s3_policy" {
-  name = "${var.project_name}-redshift-s3-policy"
-  role = aws_iam_role.redshift_s3_role.id
+resource "aws_iam_role_policy" "redshift_spectrum" {
+  name = "${var.project_name}-redshift-spectrum-policy"
+  role = aws_iam_role.redshift_spectrum.id
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["s3:GetObject", "s3:ListBucket"]
-      Resource = [
-        aws_s3_bucket.raw_data.arn,
-        "${aws_s3_bucket.raw_data.arn}/*"
-      ]
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:ListBucket"]
+        Resource = [aws_s3_bucket.raw_data.arn, "${aws_s3_bucket.raw_data.arn}/*"]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "glue:BatchCreatePartition",
+          "glue:GetDatabase",
+          "glue:GetDatabases",
+          "glue:GetPartition",
+          "glue:GetPartitions",
+          "glue:GetTable",
+          "glue:GetTables"
+        ]
+        Resource = [
+          "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog",
+          aws_glue_catalog_database.raw.arn,
+          aws_glue_catalog_table.vehicle_positions.arn
+        ]
+      }
+    ]
   })
 }
 
@@ -226,11 +358,12 @@ resource "aws_security_group" "redshift_sg" {
 }
 
 resource "aws_redshiftserverless_namespace" "wego" {
-  namespace_name      = "${var.project_name}-namespace"
-  db_name             = var.redshift_database_name
-  admin_username      = var.redshift_admin_username
-  admin_user_password = var.redshift_admin_password
-  iam_roles           = [aws_iam_role.redshift_s3_role.arn]
+  namespace_name       = "${var.project_name}-namespace"
+  db_name              = var.redshift_database_name
+  admin_username       = var.redshift_admin_username
+  admin_user_password  = var.redshift_admin_password
+  default_iam_role_arn = aws_iam_role.redshift_spectrum.arn
+  iam_roles            = [aws_iam_role.redshift_spectrum.arn]
 }
 
 resource "aws_redshiftserverless_workgroup" "wego" {
@@ -258,7 +391,7 @@ output "kinesis_stream_name" {
 }
 
 output "s3_raw_bucket" {
-  description = "S3 Bucket storing raw streamed JSON records."
+  description = "S3 bucket storing hourly Parquet vehicle-position partitions."
   value       = aws_s3_bucket.raw_data.bucket
 }
 
@@ -277,7 +410,7 @@ output "redshift_database_name" {
   value       = var.redshift_database_name
 }
 
-output "redshift_s3_role_arn" {
-  description = "IAM Role ARN for Redshift to load data from S3."
-  value       = aws_iam_role.redshift_s3_role.arn
+output "glue_database_name" {
+  description = "Glue Data Catalog database exposed through Redshift Spectrum."
+  value       = aws_glue_catalog_database.raw.name
 }

@@ -3,55 +3,46 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from src.config.settings import Settings
 from src.io.gtfs_client import fetch_gtfs_realtime_vehicle_positions
 from src.io.kinesis_writer import write_records_to_kinesis
 
 logger = logging.getLogger(__name__)
 
 
-def run_stream_ingestion(
-    gtfs_realtime_url: str,
-    poll_interval_seconds: int,
-    stream_window_minutes: int,
-    kinesis_stream_name: str | None = None,
-) -> int:
-    """Poll GTFS-Realtime for a bounded window and publish snapshots to Kinesis.
+def ingest_snapshot(settings: Settings, ingest_run_id: str | None = None) -> int:
+    """Fetch one snapshot and publish it to Kinesis for S3 delivery."""
+    run_id = ingest_run_id or f"wego-{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
+    ingestion_ts = datetime.now(UTC).isoformat()
+    rows = fetch_gtfs_realtime_vehicle_positions(settings.gtfs_realtime_url)
 
-    This function is intentionally window-bounded so schedulers (Airflow,
-    cron, or GitHub Actions) can repeatedly invoke it without orphaning a
-    forever-running process. Kinesis Firehose automatically handles S3 delivery.
-    """
-    ingest_run_id = f"wego-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
-    deadline = datetime.now(UTC) + timedelta(minutes=stream_window_minutes)
+    for row in rows:
+        row.update(ingest_run_id=run_id, ingestion_ts=ingestion_ts)
 
-    kinesis_stream = kinesis_stream_name or os.getenv("KINESIS_STREAM_NAME", "wego-gtfs-stream")
+    published = write_records_to_kinesis(
+        settings.kinesis_stream_name,
+        rows,
+        settings.aws_region,
+    )
+
+    logger.info("Published %s rows for run %s.", published, run_id)
+    return published
+
+
+def run_stream_ingestion(settings: Settings) -> int:
+    """Poll and persist snapshots for the configured bounded window."""
+    ingest_run_id = f"wego-{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
+    deadline = datetime.now(UTC) + timedelta(minutes=settings.stream_window_minutes)
 
     total_rows = 0
-    iteration = 0
-
     while datetime.now(UTC) < deadline:
-        iteration += 1
-
-        try:
-            rows = fetch_gtfs_realtime_vehicle_positions(gtfs_realtime_url)
-            inserted = write_records_to_kinesis(kinesis_stream, rows)
-            total_rows += inserted
-            logger.info(
-                "Ingestion iteration=%s run_id=%s fetched=%s inserted=%s cumulative=%s",
-                iteration,
-                ingest_run_id,
-                len(rows),
-                inserted,
-                total_rows,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Ingestion iteration failed: %s", exc)
-
-        time.sleep(poll_interval_seconds)
+        total_rows += ingest_snapshot(settings, ingest_run_id)
+        remaining = (deadline - datetime.now(UTC)).total_seconds()
+        if remaining > 0:
+            time.sleep(min(settings.poll_interval_seconds, remaining))
 
     return total_rows

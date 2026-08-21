@@ -1,20 +1,16 @@
 [project]
 name = "wego-gtfs-realtime-pipeline"
 version = "0.1.0"
-description = "Streaming GTFS-Realtime ingestion and nightly dbt insights for WeGo Transit"
+description = "Streaming GTFS-Realtime ingestion and hourly dbt analytics for WeGo Transit"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "boto3>=1.34.0",
-    "dbt-core>=1.8.0,<1.10.0",
-    "dbt-postgres>=1.8.0,<1.10.0",
-    "dbt-redshift>=1.8.0,<1.10.0",
+    "dbt-core>=1.11.0,<1.12.0",
+    "dbt-redshift>=1.11.0,<1.12.0",
     "gtfs-realtime-bindings>=1.0.0",
-    "pendulum>=3.1.0",
-    "psycopg[binary]>=3.2.10",
     "python-dotenv>=1.2.2",
     "requests>=2.33.1",
-    "sqlalchemy>=2.0.44",
 ]
 
 [project.optional-dependencies]
@@ -32,3 +28,4 @@ target-version = "py311"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

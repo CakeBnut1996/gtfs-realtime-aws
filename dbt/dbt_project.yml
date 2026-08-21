@@ -11,9 +11,13 @@ seed-paths: ["seeds"]
 analysis-paths: ["analysis"]
 snapshot-paths: ["snapshots"]
 
+on-run-start:
+  - "{{ create_spectrum_schema() }}"
+  - "{{ register_vehicle_position_partitions() }}"
+
 models:
   wego_realtime:
     staging:
-      +materialized: view
+      +materialized: schema_view
     marts:
-      +materialized: table
+      +materialized: schema_hourly_table

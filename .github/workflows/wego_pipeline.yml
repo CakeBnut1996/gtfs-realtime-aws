@@ -2,10 +2,22 @@ name: WeGo GTFS Pipeline
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "5 * * * *"
 
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: us-east-1
+      GTFS_REALTIME_URL: ${{ secrets.GTFS_REALTIME_URL }}
+      KINESIS_STREAM_NAME: ${{ secrets.KINESIS_STREAM_NAME }}
+      S3_BUCKET_NAME: ${{ vars.S3_BUCKET_NAME || 'wego-gtfs-raw-data' }}
+      GLUE_DATABASE_NAME: ${{ vars.GLUE_DATABASE_NAME || 'wego_gtfs_raw' }}
+      REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
+      REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
+      REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
+      REDSHIFT_DBNAME: ${{ vars.REDSHIFT_DBNAME || 'wego_analytics' }}
 
     steps:
       - name: Checkout repository
@@ -31,21 +43,8 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      - name: Ingest GTFS snapshot to Kinesis Stream
-        env:
-          GTFS_REALTIME_URL: ${{ secrets.GTFS_REALTIME_URL }}
-          KINESIS_STREAM_NAME: ${{ secrets.KINESIS_STREAM_NAME }}
+      - name: Ingest GTFS snapshot
         run: uv run python -m src.orchestration.run_pipeline --mode snapshot
 
       - name: Run dbt transformation
-        env:
-          REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
-          REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
-          REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
-          # Database names are not secrets. Keep this aligned with Terraform's
-          # redshift_database_name.
-          REDSHIFT_DBNAME: ${{ vars.REDSHIFT_DBNAME || 'wego_analytics' }}
-          DBT_PROFILES_DIR: dbt/profiles
-        run: |
-          cp dbt/profiles/profiles.yml.example dbt/profiles/profiles.yml
-          uv run dbt build --project-dir dbt
+        run: uv run python -m src.orchestration.run_pipeline --mode dbt

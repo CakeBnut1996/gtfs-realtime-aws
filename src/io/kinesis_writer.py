@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 import boto3
 
@@ -27,10 +28,13 @@ def write_records_to_kinesis(
     records = []
     for row in rows_list:
         partition_key = str(row.get("vehicle_id") or row.get("entity_id") or "default")
-        records.append({
-            "Data": json.dumps(row).encode("utf-8"),
-            "PartitionKey": partition_key,
-        })
+        records.append(
+            {
+                # Firehose concatenates records, so delimit JSON objects explicitly.
+                "Data": f"{json.dumps(row)}\n".encode(),
+                "PartitionKey": partition_key,
+            }
+        )
 
     # Batch put_records in chunks of 500 (Kinesis API limit)
     chunk_size = 500
@@ -45,12 +49,8 @@ def write_records_to_kinesis(
         failed_count = response.get("FailedRecordCount", 0)
         successful_count += len(chunk) - failed_count
 
-        if failed_count > 0:
-            logger.warning(
-                "Kinesis put_records had %s failed records out of %s in batch.",
-                failed_count,
-                len(chunk),
-            )
+        if failed_count:
+            raise RuntimeError(f"Kinesis rejected {failed_count} of {len(chunk)} records")
 
-    logger.info("Successfully published %s records to Kinesis stream '%s'.", successful_count, stream_name)
+    logger.info("Published %s records to Kinesis stream '%s'.", successful_count, stream_name)
     return successful_count

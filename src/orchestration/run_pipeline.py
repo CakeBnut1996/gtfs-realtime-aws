@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
-import os
 import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 from src.config.settings import get_settings
-from src.ingestion.stream_ingestor import run_stream_ingestion
+from src.ingestion.stream_ingestor import ingest_snapshot, run_stream_ingestion
 
 logging.basicConfig(
     level=logging.INFO,
@@ -17,21 +21,59 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def run_dbt_build(dbt_project_dir: str) -> None:
-    """Execute dbt build to refresh staging views and marts tables."""
-    cmd = ["dbt", "build", "--project-dir", dbt_project_dir]
+def hourly_window(now: datetime | None = None, lookback_hours: int = 2) -> dict:
+    """Return the closed UTC hour window and its S3 partition values."""
+    window_end = (
+        (now or datetime.now(UTC)).astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    )
+    window_start = window_end - timedelta(hours=lookback_hours)
+    partitions = []
+    partition_hour = window_start
+    while partition_hour < window_end:
+        partitions.append(
+            {
+                "year": partition_hour.strftime("%Y"),
+                "month": partition_hour.strftime("%m"),
+                "day": partition_hour.strftime("%d"),
+                "hour": partition_hour.strftime("%H"),
+            }
+        )
+        partition_hour += timedelta(hours=1)
+
+    return {
+        "window_start": window_start.strftime("%Y-%m-%d %H:%M:%S"),
+        "window_end": window_end.strftime("%Y-%m-%d %H:%M:%S"),
+        "batch_partitions": partitions,
+    }
+
+
+def run_dbt_build(dbt_project_dir: str, now: datetime | None = None) -> None:
+    """Refresh aggregates for the last two completed UTC hours."""
+    project_dir = Path(dbt_project_dir).resolve()
+    cmd = [
+        "dbt",
+        "build",
+        "--project-dir",
+        str(project_dir),
+        "--profiles-dir",
+        str(project_dir / "profiles"),
+        "--vars",
+        json.dumps(hourly_window(now)),
+    ]
     logger.info("Running dbt command: %s", " ".join(cmd))
     subprocess.run(cmd, check=True)
 
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line options for orchestrators and local operators."""
-    parser = argparse.ArgumentParser(description="Run WeGo GTFS ingestion and/or dbt transformations.")
+    parser = argparse.ArgumentParser(
+        description="Run WeGo GTFS ingestion and/or dbt transformations."
+    )
     parser.add_argument(
         "--mode",
         choices=["ingest", "dbt", "full", "snapshot"],
         default="full",
-        help="ingest=stream only, dbt=run dbt models only, full=stream+dbt, snapshot=single fetch+insert",
+        help="ingest=stream only, dbt=hourly aggregation, full=stream+dbt, snapshot=single publish",
     )
     parser.add_argument(
         "--dbt-project-dir",
@@ -42,31 +84,17 @@ def parse_args() -> argparse.Namespace:
 
 
 def run_snapshot_ingest() -> int:
-    """Ingest one immediate GTFS snapshot to AWS Kinesis Data Stream."""
-    from src.io.gtfs_client import fetch_gtfs_realtime_vehicle_positions
-    from src.io.kinesis_writer import write_records_to_kinesis
-
-    settings = get_settings()
-    rows = fetch_gtfs_realtime_vehicle_positions(settings.gtfs_realtime_url)
-
-    kinesis_stream = os.getenv("KINESIS_STREAM_NAME", "wego-gtfs-stream")
-    inserted = write_records_to_kinesis(kinesis_stream, rows)
-
-    logger.info("Snapshot ingest processed %s rows into Kinesis.", inserted)
-    return inserted
+    """Publish one immediate snapshot for Firehose delivery to S3."""
+    return ingest_snapshot(get_settings())
 
 
 def main() -> None:
     """Execute selected pipeline mode."""
+    load_dotenv()
     args = parse_args()
-    settings = get_settings()
 
     if args.mode in {"ingest", "full"}:
-        inserted_total = run_stream_ingestion(
-            gtfs_realtime_url=settings.gtfs_realtime_url,
-            poll_interval_seconds=settings.poll_interval_seconds,
-            stream_window_minutes=settings.stream_window_minutes,
-        )
+        inserted_total = run_stream_ingestion(get_settings())
         logger.info("Windowed ingestion complete. total_rows=%s", inserted_total)
 
     if args.mode == "snapshot":
@@ -77,13 +105,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    # Accept dotenv-style local development when .env is present.
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv()
-    except Exception:  # noqa: BLE001
-        pass
-
-    os.environ.setdefault("DBT_PROFILES_DIR", "dbt/profiles")
     main()

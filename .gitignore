@@ -16,11 +16,13 @@ wheels/
 .dlt/
 .env
 .env.*
+!.env.example
 dbt_project/target/
 dbt_project/logs/
 .dagster/
 dbt/target/
 dbt/logs/
+dbt/profiles/.user.yml
 
 # Terraform artifacts
 .terraform/

@@ -1,8 +1,8 @@
 version: 2
 
 sources:
-  - name: raw
-    schema: raw
+  - name: raw_s3
+    schema: spectrum
     tables:
       - name: vehicle_positions
 
@@ -12,17 +12,17 @@ models:
     columns:
       - name: vehicle_id
         tests:
-          - not_null
+          - not_null_schema_qualified
 
   - name: vehicle_hourly_speed
     description: "Hourly average speed calculated for each vehicle."
     columns:
       - name: vehicle_id
         tests:
-          - not_null
+          - not_null_schema_qualified
       - name: hour
         tests:
-          - not_null
+          - not_null_schema_qualified
       - name: avg_speed
         tests:
-          - not_null
+          - not_null_schema_qualified

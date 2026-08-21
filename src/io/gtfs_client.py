@@ -8,11 +8,13 @@ from typing import Any
 import requests
 
 
-def fetch_gtfs_realtime_vehicle_positions(api_url: str, timeout_seconds: int = 30) -> list[dict[str, Any]]:
+def fetch_gtfs_realtime_vehicle_positions(
+    api_url: str, timeout_seconds: int = 30
+) -> list[dict[str, Any]]:
     """Fetch and flatten GTFS-Realtime vehicle entities into plain dictionaries.
 
     GTFS-Realtime is encoded in protobuf format. This function converts the feed
-    into a list of records that can be inserted directly into the raw table.
+    into JSON-ready records for the Kinesis stream.
     """
     try:
         gtfs_realtime_pb2 = import_module("google.transit.gtfs_realtime_pb2")

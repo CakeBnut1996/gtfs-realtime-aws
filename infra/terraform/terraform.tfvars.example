@@ -1,5 +1,5 @@
 project_name            = "wego-gtfs"
 aws_region              = "us-east-1"
 redshift_admin_username = "awsuser"
-redshift_admin_password = "WegoAdmin2026!Pass"
+redshift_admin_password = "replace-me"
 redshift_database_name  = "wego_analytics"
