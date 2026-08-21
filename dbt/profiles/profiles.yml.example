@@ -2,11 +2,11 @@ wego_realtime:
   target: dev
   outputs:
     dev:
-      type: postgres
-      host: "{{ env_var('DB_HOST') }}"
-      user: "{{ env_var('DB_USER') }}"
-      password: "{{ env_var('DB_PASSWORD') }}"
-      port: "{{ env_var('DB_PORT', '5432') | int }}"
-      dbname: "{{ env_var('DB_NAME') }}"
+      type: redshift
+      host: "{{ env_var('REDSHIFT_HOST') }}"
+      user: "{{ env_var('REDSHIFT_USER', 'awsuser') }}"
+      password: "{{ env_var('REDSHIFT_PASSWORD') }}"
+      port: "{{ env_var('REDSHIFT_PORT', '5439') | int }}"
+      dbname: "{{ env_var('REDSHIFT_DBNAME', 'wego_analytics') }}"
       schema: analytics
       threads: 4

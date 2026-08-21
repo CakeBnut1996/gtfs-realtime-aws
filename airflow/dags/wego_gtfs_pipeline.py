@@ -1,8 +1,8 @@
-"""Airflow orchestration for WeGo GTFS ingestion and nightly dbt insights.
+"""Airflow orchestration for manual WeGo GTFS ingestion and dbt insights.
 
 Two DAGs are declared:
-1) wego_gtfs_realtime_ingestion: pulls GTFS snapshots every minute.
-2) wego_gtfs_daily_insights: runs dbt build daily at 11:00 PM America/Chicago.
+1) wego_gtfs_realtime_ingestion: pulls GTFS snapshots on demand.
+2) wego_gtfs_daily_insights: runs dbt build on demand for vehicle mileage insights.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ CHICAGO_TZ = pendulum.timezone("America/Chicago") if pendulum else None
 
 
 def ingest_window_task() -> int:
-    """Run a short ingestion window for near real-time GTFS collection."""
+    """Run a short ingestion window for GTFS collection."""
     settings = get_settings()
     engine = build_engine(settings.database_url)
     ensure_raw_schema(engine)
@@ -48,8 +48,8 @@ def ingest_window_task() -> int:
     )
 
 
-def nightly_dbt_task() -> None:
-    """Run dbt build to refresh daily mileage and top-vehicle insights."""
+def run_dbt_insights_task() -> None:
+    """Run dbt build on demand to refresh vehicle mileage and top-vehicle insights."""
     env = os.environ.copy()
     env.setdefault("DBT_PROFILES_DIR", str(PROJECT_ROOT / "dbt" / "profiles"))
 
@@ -63,9 +63,9 @@ def nightly_dbt_task() -> None:
 if pendulum:
     with DAG(
         dag_id="wego_gtfs_realtime_ingestion",
-        description="Near real-time ingestion of WeGo GTFS vehicle positions",
+        description="On-demand ingestion of WeGo GTFS vehicle positions",
         start_date=datetime(2026, 1, 1, tzinfo=CHICAGO_TZ),
-        schedule="*/1 * * * *",
+        schedule=None,
         catchup=False,
         max_active_runs=1,
         tags=["wego", "gtfs", "ingestion"],
@@ -77,14 +77,14 @@ if pendulum:
 
     with DAG(
         dag_id="wego_gtfs_daily_insights",
-        description="Nightly dbt build for top mileage bus insights",
+        description="On-demand dbt build for top mileage bus insights",
         start_date=datetime(2026, 1, 1, tzinfo=CHICAGO_TZ),
-        schedule="0 23 * * *",
+        schedule=None,
         catchup=False,
         max_active_runs=1,
         tags=["wego", "gtfs", "dbt", "insights"],
     ) as insights_dag:
-        run_nightly_dbt = PythonOperator(
-            task_id="run_nightly_dbt",
-            python_callable=nightly_dbt_task,
+        run_dbt_insights = PythonOperator(
+            task_id="run_dbt_insights",
+            python_callable=run_dbt_insights_task,
         )

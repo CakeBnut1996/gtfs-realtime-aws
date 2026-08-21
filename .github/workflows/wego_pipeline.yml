@@ -1,13 +1,10 @@
 name: WeGo GTFS Pipeline
 
 on:
-  schedule:
-    # 04:00 UTC = 11:00 PM CST (Nightly run)
-    - cron: "0 4 * * *"
   workflow_dispatch:
 
 jobs:
-  nightly-insights:
+  run-pipeline:
     runs-on: ubuntu-latest
 
     steps:
@@ -32,17 +29,17 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      - name: Ingest GTFS snapshot to S3
+      - name: Ingest GTFS snapshot to Kinesis Stream
         env:
           GTFS_REALTIME_URL: ${{ secrets.GTFS_REALTIME_URL }}
-          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          KINESIS_STREAM_NAME: ${{ secrets.KINESIS_STREAM_NAME }}
         run: uv run python -m src.orchestration.run_pipeline --mode snapshot
 
-      - name: Run nightly dbt build against Athena
+      - name: Run dbt build
         env:
-          ATHENA_DATABASE: ${{ secrets.ATHENA_DATABASE }}
-          ATHENA_S3_STAGING_DIR: ${{ secrets.ATHENA_S3_STAGING_DIR }}
-          ATHENA_WORKGROUP: ${{ secrets.ATHENA_WORKGROUP }}
+          REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
+          REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
+          REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
           DBT_PROFILES_DIR: dbt/profiles
         run: |
           cp dbt/profiles/profiles.yml.example dbt/profiles/profiles.yml

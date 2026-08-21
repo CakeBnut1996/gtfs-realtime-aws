@@ -52,8 +52,14 @@ def run_snapshot_ingest() -> int:
     ingest_run_id = f"wego-snapshot-{uuid4().hex[:10]}"
     rows = fetch_gtfs_realtime_vehicle_positions(settings.gtfs_realtime_url)
 
+    kinesis_stream = os.getenv("KINESIS_STREAM_NAME")
     s3_bucket = os.getenv("S3_BUCKET_NAME")
-    if s3_bucket:
+
+    if kinesis_stream:
+        from src.io.kinesis_writer import write_records_to_kinesis
+
+        inserted = write_records_to_kinesis(kinesis_stream, rows)
+    elif s3_bucket:
         from src.io.s3_writer import write_snapshot_to_s3
 
         write_snapshot_to_s3(s3_bucket, rows, ingest_run_id)

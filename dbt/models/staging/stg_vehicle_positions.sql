@@ -1,5 +1,5 @@
 -- Staging model for GTFS vehicle position snapshots.
--- This model standardizes types and derives service-date friendly timestamps.
+-- Standardizes types and converts Unix timestamp to Redshift-compatible UTC and CST dates.
 
 with source_data as (
     select *
@@ -29,8 +29,8 @@ typed as (
         longitude,
         bearing,
         speed,
-        to_timestamp(vehicle_timestamp) at time zone 'UTC' as position_ts_utc,
-        (to_timestamp(vehicle_timestamp) at time zone 'America/Chicago')::date as service_date_cst
+        (timestamp 'epoch' + vehicle_timestamp * interval '1 second') as position_ts_utc,
+        convert_timezone('UTC', 'America/Chicago', (timestamp 'epoch' + vehicle_timestamp * interval '1 second'))::date as service_date_cst
     from source_data
 )
 
