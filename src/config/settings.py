@@ -15,10 +15,10 @@ class Settings:
     """Environment-backed settings required by ingestion and transformation jobs."""
 
     # WeGo Transit GTFS-Realtime Vehicle Positions endpoint.
-    # Update this URL if WeGo changes their API host or path.
-    gtfs_realtime_url: str = os.getenv(
-        "GTFS_REALTIME_URL",
-        "https://www.wegotransit.com/BusTracker/map/vehiclePositions",
+    # Uses GTFS_REALTIME_URL if non-empty, otherwise falls back to default WeGo URL.
+    gtfs_realtime_url: str = (
+        os.getenv("GTFS_REALTIME_URL")
+        or "https://www.wegotransit.com/BusTracker/map/vehiclePositions"
     )
 
     # SQLAlchemy connection string for the raw/analytics warehouse.

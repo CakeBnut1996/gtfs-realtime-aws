@@ -21,8 +21,23 @@ def fetch_gtfs_realtime_vehicle_positions(api_url: str, timeout_seconds: int = 3
             "gtfs-realtime-bindings is required. Install with `uv add gtfs-realtime-bindings`."
         ) from exc
 
-    response = requests.get(api_url, timeout=timeout_seconds)
-    response.raise_for_status()
+    if not api_url:
+        raise ValueError(
+            "GTFS_REALTIME_URL is empty or not configured. Please set a valid GTFS-Realtime feed URL."
+        )
+
+    try:
+        response = requests.get(api_url, timeout=timeout_seconds)
+        response.raise_for_status()
+    except requests.exceptions.HTTPError as exc:
+        raise RuntimeError(
+            f"Failed to fetch GTFS-Realtime data from URL '{api_url}' (HTTP {response.status_code}). "
+            "Please check if GTFS_REALTIME_URL environment variable or GitHub secret is correct and accessible."
+        ) from exc
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(
+            f"Network error while connecting to GTFS-Realtime URL '{api_url}': {exc}"
+        ) from exc
 
     feed = gtfs_realtime_pb2.FeedMessage()
     feed.ParseFromString(response.content)
