@@ -100,3 +100,8 @@ Key resources provisioned:
 - `REDSHIFT_PASSWORD`
 - `GTFS_REALTIME_URL`
 - `KINESIS_STREAM_NAME`
+
+The workflow uses the optional GitHub Actions repository variable
+`REDSHIFT_DBNAME` for the Redshift database name. It defaults to `dev`, matching
+Terraform's `redshift_database_name` default. Set the variable only if the
+deployed namespace uses a different database name.

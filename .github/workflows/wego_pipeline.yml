@@ -42,7 +42,9 @@ jobs:
           REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
           REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
           REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
-          REDSHIFT_DBNAME: ${{ secrets.REDSHIFT_DBNAME }}
+          # Database names are not secrets. Keep this aligned with Terraform's
+          # redshift_database_name (which defaults to "dev").
+          REDSHIFT_DBNAME: ${{ vars.REDSHIFT_DBNAME || 'dev' }}
           DBT_PROFILES_DIR: dbt/profiles
         run: |
           cp dbt/profiles/profiles.yml.example dbt/profiles/profiles.yml
