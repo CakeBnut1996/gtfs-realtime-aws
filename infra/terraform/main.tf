@@ -217,6 +217,9 @@ resource "aws_redshiftserverless_workgroup" "wego" {
   workgroup_name = "${var.project_name}-workgroup"
   namespace_name = aws_redshiftserverless_namespace.wego.namespace_name
 
+  # publicly_accessible = true: Allows external connections (like GitHub Actions & local dbt CLI) to connect over the internet to port 5439.
+  publicly_accessible = true
+
   # 8 RPUs: Base Redshift Processing Units (1 RPU = 16GB RAM compute block).
   # Cost Impact: Direct hourly compute cost (~$0.375 per RPU-hour in us-east-1 while queries execute).
   # 8 RPUs is the minimum allowed for Redshift Serverless (keeps compute cost low for dev/small workloads);
