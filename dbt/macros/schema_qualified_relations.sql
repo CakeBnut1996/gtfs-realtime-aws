@@ -23,15 +23,19 @@
 {% endmaterialization %}
 
 {% materialization schema_hourly_table, adapter='redshift' %}
+    {% set existing_relation = load_cached_relation(this) %}
     {% set target_relation = this.incorporate(type='table').include(database=false) %}
 
     {{ run_hooks(pre_hooks, inside_transaction=False) }}
     {{ run_hooks(pre_hooks, inside_transaction=True) }}
 
-    {% call statement('create_target') %}
-        create table if not exists {{ target_relation }} as
-        select * from ({{ sql }}) as hourly_rows where false
-    {% endcall %}
+    {# Redshift does not support IF NOT EXISTS with CREATE TABLE AS. #}
+    {% if existing_relation is none %}
+        {% call statement('create_target') %}
+            create table {{ target_relation }} as
+            select * from ({{ sql }}) as hourly_rows where false
+        {% endcall %}
+    {% endif %}
 
     {% call statement('delete_window') %}
         delete from {{ target_relation }}

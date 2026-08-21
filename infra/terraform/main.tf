@@ -320,6 +320,7 @@ resource "aws_iam_role_policy" "redshift_spectrum" {
         Effect = "Allow"
         Action = [
           "glue:BatchCreatePartition",
+          "glue:BatchGetPartition",
           "glue:GetDatabase",
           "glue:GetDatabases",
           "glue:GetPartition",
