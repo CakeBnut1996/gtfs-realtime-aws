@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from threading import Event
 
 import pytest
 
@@ -59,6 +60,57 @@ def test_snapshot_adds_ingestion_metadata(monkeypatch: pytest.MonkeyPatch) -> No
     assert stream_ingestor.ingest_snapshot(settings, "run-1") == 1
     assert published[0]["ingest_run_id"] == "run-1"
     assert published[0]["ingestion_ts"]
+
+
+def test_continuous_ingestion_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(
+        gtfs_realtime_url="https://example.test/feed",
+        kinesis_stream_name="stream",
+        aws_region="us-east-1",
+        poll_interval_seconds=0,
+        stream_window_minutes=5,
+    )
+    stop_event = Event()
+    snapshots = 0
+
+    def ingest_then_stop(_settings: Settings) -> int:
+        nonlocal snapshots
+        snapshots += 1
+        if snapshots == 2:
+            stop_event.set()
+        return 3
+
+    monkeypatch.setattr(stream_ingestor, "ingest_snapshot", ingest_then_stop)
+
+    assert stream_ingestor.run_continuous_ingestion(settings, stop_event) == 6
+    assert snapshots == 2
+
+
+def test_continuous_ingestion_retries_after_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        gtfs_realtime_url="https://example.test/feed",
+        kinesis_stream_name="stream",
+        aws_region="us-east-1",
+        poll_interval_seconds=0,
+        stream_window_minutes=5,
+    )
+    stop_event = Event()
+    attempts = 0
+
+    def fail_then_stop(_settings: Settings) -> int:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("temporary failure")
+        stop_event.set()
+        return 4
+
+    monkeypatch.setattr(stream_ingestor, "ingest_snapshot", fail_then_stop)
+
+    assert stream_ingestor.run_continuous_ingestion(settings, stop_event) == 4
+    assert attempts == 2
 
 
 def test_hourly_window_uses_two_completed_utc_partitions() -> None:

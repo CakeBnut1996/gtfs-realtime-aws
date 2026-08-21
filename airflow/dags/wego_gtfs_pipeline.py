@@ -1,8 +1,7 @@
-"""Airflow orchestration for hourly WeGo GTFS ingestion and dbt speed transformation.
+"""Optional Airflow orchestration for the hourly dbt speed transformation.
 
-The hourly DAG:
-1) Publishes a GTFS vehicle-position snapshot for Firehose delivery to S3.
-2) Aggregates the last two completed S3 partitions into Redshift.
+Continuous GTFS ingestion runs independently as an ECS Fargate service. This
+hourly DAG only aggregates the last two completed S3 partitions into Redshift.
 """
 
 from __future__ import annotations
@@ -26,14 +25,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
-from src.orchestration.run_pipeline import run_dbt_build, run_snapshot_ingest
+from src.orchestration.run_pipeline import run_dbt_build
 
 CHICAGO_TZ = pendulum.timezone("America/Chicago") if pendulum else None
-
-
-def ingest_gtfs_task() -> int:
-    """Fetch a snapshot and publish it for S3 delivery."""
-    return run_snapshot_ingest()
 
 
 def run_dbt_transformation_task() -> None:
@@ -44,21 +38,14 @@ def run_dbt_transformation_task() -> None:
 if pendulum:
     with DAG(
         dag_id="wego_gtfs_hourly_pipeline",
-        description="Hourly DAG to fetch GTFS data and execute dbt vehicle speed transformations in Redshift",
+        description="Hourly dbt vehicle speed transformation in Redshift",
         start_date=datetime(2026, 1, 1, tzinfo=CHICAGO_TZ),
         schedule="5 * * * *",
         catchup=False,
         max_active_runs=1,
         tags=["wego", "gtfs", "hourly", "dbt", "redshift"],
     ) as hourly_dag:
-        ingest_gtfs = PythonOperator(
-            task_id="ingest_gtfs",
-            python_callable=ingest_gtfs_task,
-        )
-
         run_dbt = PythonOperator(
             task_id="run_dbt_transformation",
             python_callable=run_dbt_transformation_task,
         )
-
-        ingest_gtfs >> run_dbt

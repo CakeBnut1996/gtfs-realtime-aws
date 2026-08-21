@@ -5,8 +5,8 @@
 ```text
 WeGo GTFS-Realtime API
           │
-          ▼
-Python snapshot ingestion
+          ▼ polls every 30 seconds
+ECS Fargate ingestion service
           │
           ├── Adds ingest_run_id and ingestion_ts
           ▼
@@ -16,7 +16,7 @@ Python snapshot ingestion
        Firehose
           │
           ▼
-S3 hourly Parquet partitions
+S3 continuously written hourly Parquet partitions
           │
           │ Every hour: query the last two completed partitions
           ▼
@@ -33,6 +33,22 @@ analytics.vehicle_hourly_speed
 
 S3 is the only raw vehicle-position store. Redshift reads the required S3
 partitions through Spectrum and permanently stores only hourly aggregates.
+
+The ingestion container runs continuously as a one-task ECS Fargate service.
+GitHub Actions builds and deploys that container when ingestion code changes.
+A separate workflow runs dbt at minute 5 of every hour and processes the last
+two completed UTC partitions.
+
+## Operations
+
+- ECS service: `wego-gtfs-ingestion` in cluster `wego-gtfs-cluster`
+- Ingestion logs: CloudWatch Logs `/ecs/wego-gtfs-ingestion`
+- Pipeline dashboard: CloudWatch dashboard `wego-gtfs-pipeline`
+- Raw delivery errors: CloudWatch Logs `/aws/kinesisfirehose/wego-gtfs-firehose-s3`
+- Hourly analytics logs and dbt artifacts: GitHub Actions workflow `Hourly WeGo dbt Analytics`
+
+For a local bounded five-minute ingestion run, use `--mode ingest`. For a local
+process that runs until interrupted, use `--mode continuous`.
 
 ## Folder layout
 

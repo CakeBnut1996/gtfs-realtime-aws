@@ -3,3 +3,7 @@ aws_region              = "us-east-1"
 redshift_admin_username = "awsuser"
 redshift_admin_password = "replace-me"
 redshift_database_name  = "wego_analytics"
+gtfs_realtime_url       = "https://example.com/vehicle-positions.pb"
+
+# Continuous ECS ingestion polls the feed at this interval.
+ingestion_poll_interval_seconds = 30

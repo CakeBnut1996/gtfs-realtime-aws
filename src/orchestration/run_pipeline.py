@@ -5,14 +5,20 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import signal
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 from dotenv import load_dotenv
 
 from src.config.settings import get_settings
-from src.ingestion.stream_ingestor import ingest_snapshot, run_stream_ingestion
+from src.ingestion.stream_ingestor import (
+    ingest_snapshot,
+    run_continuous_ingestion,
+    run_stream_ingestion,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,9 +77,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=["ingest", "dbt", "full", "snapshot"],
+        choices=["ingest", "continuous", "dbt", "full", "snapshot"],
         default="full",
-        help="ingest=stream only, dbt=hourly aggregation, full=stream+dbt, snapshot=single publish",
+        help=(
+            "ingest=bounded stream, continuous=run until stopped, dbt=hourly aggregation, "
+            "full=bounded stream+dbt, snapshot=single publish"
+        ),
     )
     parser.add_argument(
         "--dbt-project-dir",
@@ -88,6 +97,19 @@ def run_snapshot_ingest() -> int:
     return ingest_snapshot(get_settings())
 
 
+def run_continuous_service() -> int:
+    """Run ingestion until SIGTERM or SIGINT requests a graceful shutdown."""
+    stop_event = Event()
+
+    def request_shutdown(signum: int, _frame: object) -> None:
+        logger.info("Received signal %s; stopping continuous ingestion.", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, request_shutdown)
+    signal.signal(signal.SIGINT, request_shutdown)
+    return run_continuous_ingestion(get_settings(), stop_event)
+
+
 def main() -> None:
     """Execute selected pipeline mode."""
     load_dotenv()
@@ -96,6 +118,9 @@ def main() -> None:
     if args.mode in {"ingest", "full"}:
         inserted_total = run_stream_ingestion(get_settings())
         logger.info("Windowed ingestion complete. total_rows=%s", inserted_total)
+
+    if args.mode == "continuous":
+        run_continuous_service()
 
     if args.mode == "snapshot":
         run_snapshot_ingest()

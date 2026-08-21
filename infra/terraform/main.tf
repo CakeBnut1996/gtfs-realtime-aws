@@ -15,6 +15,17 @@ provider "aws" {
 
 data "aws_caller_identity" "current" {}
 
+data "aws_vpc" "default" {
+  default = true
+}
+
+data "aws_subnets" "default" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
+  }
+}
+
 # -----------------------------------------------------------------------------
 # Variables
 # -----------------------------------------------------------------------------
@@ -47,6 +58,29 @@ variable "redshift_database_name" {
   description = "Database name in Redshift."
   type        = string
   default     = "wego_analytics"
+}
+
+variable "gtfs_realtime_url" {
+  description = "WeGo GTFS-Realtime vehicle positions feed URL used by the ingestion service."
+  type        = string
+  sensitive   = true
+}
+
+variable "ingestion_poll_interval_seconds" {
+  description = "Seconds between GTFS-Realtime snapshots in the continuous ingestion service."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.ingestion_poll_interval_seconds >= 10
+    error_message = "ingestion_poll_interval_seconds must be at least 10 seconds."
+  }
+}
+
+variable "ingestion_image_tag" {
+  description = "ECR image tag used by the continuous ingestion ECS task."
+  type        = string
+  default     = "latest"
 }
 
 # -----------------------------------------------------------------------------
@@ -195,6 +229,12 @@ resource "aws_kinesis_firehose_delivery_stream" "s3_delivery" {
     error_output_prefix = "errors/!{firehose:error-output-type}/"
     compression_format  = "UNCOMPRESSED"
 
+    cloudwatch_logging_options {
+      enabled         = true
+      log_group_name  = aws_cloudwatch_log_group.firehose.name
+      log_stream_name = aws_cloudwatch_log_stream.firehose.name
+    }
+
     data_format_conversion_configuration {
       enabled = true
 
@@ -282,13 +322,323 @@ resource "aws_iam_role_policy" "firehose_policy" {
           aws_glue_catalog_database.raw.arn,
           aws_glue_catalog_table.vehicle_positions.arn
         ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:PutLogEvents"]
+        Resource = aws_cloudwatch_log_stream.firehose.arn
       }
     ]
   })
 }
 
 # -----------------------------------------------------------------------------
-# 3. Redshift Serverless
+# 3. Continuous Ingestion on ECS Fargate
+# -----------------------------------------------------------------------------
+
+resource "aws_ecr_repository" "ingestion" {
+  name                 = "${var.project_name}-ingestion"
+  image_tag_mutability = "MUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "ingestion" {
+  repository = aws_ecr_repository.ingestion.name
+
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Keep the ten newest ingestion images"
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 10
+      }
+      action = { type = "expire" }
+    }]
+  })
+}
+
+resource "aws_secretsmanager_secret" "gtfs_realtime_url" {
+  name                    = "${var.project_name}/gtfs-realtime-url"
+  description             = "GTFS-Realtime feed URL for the continuous ingestion service."
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "gtfs_realtime_url" {
+  secret_id     = aws_secretsmanager_secret.gtfs_realtime_url.id
+  secret_string = var.gtfs_realtime_url
+}
+
+resource "aws_cloudwatch_log_group" "ingestion" {
+  name              = "/ecs/${var.project_name}-ingestion"
+  retention_in_days = 14
+}
+
+resource "aws_cloudwatch_log_group" "firehose" {
+  name              = "/aws/kinesisfirehose/${var.project_name}-firehose-s3"
+  retention_in_days = 14
+}
+
+resource "aws_cloudwatch_log_stream" "firehose" {
+  name           = "S3Delivery"
+  log_group_name = aws_cloudwatch_log_group.firehose.name
+}
+
+resource "aws_ecs_cluster" "ingestion" {
+  name = "${var.project_name}-cluster"
+
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }
+}
+
+resource "aws_iam_role" "ecs_task_execution" {
+  name = "${var.project_name}-ecs-task-execution-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
+  role       = aws_iam_role.ecs_task_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "ecs_task_execution_secrets" {
+  name = "${var.project_name}-ecs-task-execution-secrets"
+  role = aws_iam_role.ecs_task_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = aws_secretsmanager_secret.gtfs_realtime_url.arn
+    }]
+  })
+}
+
+resource "aws_iam_role" "ingestion_task" {
+  name = "${var.project_name}-ingestion-task-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "ingestion_task" {
+  name = "${var.project_name}-kinesis-producer-policy"
+  role = aws_iam_role.ingestion_task.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "kinesis:DescribeStreamSummary",
+        "kinesis:PutRecord",
+        "kinesis:PutRecords"
+      ]
+      Resource = aws_kinesis_stream.gtfs_stream.arn
+    }]
+  })
+}
+
+resource "aws_security_group" "ingestion" {
+  name        = "${var.project_name}-ingestion-sg"
+  description = "Outbound access for the continuous GTFS ingestion task."
+  vpc_id      = data.aws_vpc.default.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_ecs_task_definition" "ingestion" {
+  family                   = "${var.project_name}-ingestion"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = "256"
+  memory                   = "512"
+  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+  task_role_arn            = aws_iam_role.ingestion_task.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "X86_64"
+  }
+
+  container_definitions = jsonencode([{
+    name      = "ingestion"
+    image     = "${aws_ecr_repository.ingestion.repository_url}:${var.ingestion_image_tag}"
+    essential = true
+    command   = ["python", "-m", "src.orchestration.run_pipeline", "--mode", "continuous"]
+
+    environment = [
+      { name = "AWS_REGION", value = var.aws_region },
+      { name = "KINESIS_STREAM_NAME", value = aws_kinesis_stream.gtfs_stream.name },
+      {
+        name  = "POLL_INTERVAL_SECONDS"
+        value = tostring(var.ingestion_poll_interval_seconds)
+      }
+    ]
+
+    secrets = [{
+      name      = "GTFS_REALTIME_URL"
+      valueFrom = aws_secretsmanager_secret.gtfs_realtime_url.arn
+    }]
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.ingestion.name
+        awslogs-region        = var.aws_region
+        awslogs-stream-prefix = "service"
+      }
+    }
+
+    stopTimeout = 30
+  }])
+}
+
+resource "aws_ecs_service" "ingestion" {
+  name            = "${var.project_name}-ingestion"
+  cluster         = aws_ecs_cluster.ingestion.id
+  task_definition = aws_ecs_task_definition.ingestion.arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  # Avoid overlapping pollers during deployment; duplicate snapshots would
+  # otherwise be published while the old and new tasks run together.
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
+
+  network_configuration {
+    subnets          = data.aws_subnets.default.ids
+    security_groups  = [aws_security_group.ingestion.id]
+    assign_public_ip = true
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.ecs_task_execution]
+}
+
+resource "aws_cloudwatch_metric_alarm" "ingestion_task_not_running" {
+  alarm_name          = "${var.project_name}-ingestion-task-not-running"
+  alarm_description   = "The continuous GTFS ingestion ECS service has no running task."
+  namespace           = "ECS/ContainerInsights"
+  metric_name         = "RunningTaskCount"
+  statistic           = "Average"
+  period              = 60
+  evaluation_periods  = 2
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
+
+  dimensions = {
+    ClusterName = aws_ecs_cluster.ingestion.name
+    ServiceName = aws_ecs_service.ingestion.name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "kinesis_no_incoming_records" {
+  alarm_name          = "${var.project_name}-kinesis-no-incoming-records"
+  alarm_description   = "No GTFS records reached Kinesis for ten minutes."
+  namespace           = "AWS/Kinesis"
+  metric_name         = "IncomingRecords"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 2
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
+
+  dimensions = {
+    StreamName = aws_kinesis_stream.gtfs_stream.name
+  }
+}
+
+resource "aws_cloudwatch_dashboard" "pipeline" {
+  dashboard_name = "${var.project_name}-pipeline"
+
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Continuous ingestion service"
+          region = var.aws_region
+          period = 60
+          metrics = [
+            ["ECS/ContainerInsights", "RunningTaskCount", "ServiceName", aws_ecs_service.ingestion.name, "ClusterName", aws_ecs_cluster.ingestion.name],
+            ["AWS/ECS", "CPUUtilization", "ServiceName", aws_ecs_service.ingestion.name, "ClusterName", aws_ecs_cluster.ingestion.name],
+            [".", "MemoryUtilization", ".", ".", ".", "."]
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Kinesis ingestion"
+          region = var.aws_region
+          period = 300
+          metrics = [
+            ["AWS/Kinesis", "IncomingRecords", "StreamName", aws_kinesis_stream.gtfs_stream.name, { stat = "Sum" }],
+            [".", "PutRecords.Success", ".", ".", { stat = "Average", yAxis = "right" }],
+            [".", "WriteProvisionedThroughputExceeded", ".", ".", { stat = "Sum" }]
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 6
+        width  = 24
+        height = 6
+        properties = {
+          title  = "Firehose delivery to S3"
+          region = var.aws_region
+          period = 300
+          metrics = [
+            ["AWS/Firehose", "IncomingRecords", "DeliveryStreamName", aws_kinesis_firehose_delivery_stream.s3_delivery.name, { stat = "Sum" }],
+            [".", "DeliveryToS3.Records", ".", ".", { stat = "Sum" }],
+            [".", "DeliveryToS3.Success", ".", ".", { stat = "Average", yAxis = "right" }],
+            [".", "DeliveryToS3.DataFreshness", ".", ".", { stat = "Maximum", yAxis = "right" }]
+          ]
+        }
+      }
+    ]
+  })
+}
+
+# -----------------------------------------------------------------------------
+# 4. Redshift Serverless
 # -----------------------------------------------------------------------------
 
 resource "aws_iam_role" "redshift_spectrum" {
@@ -414,4 +764,24 @@ output "redshift_database_name" {
 output "glue_database_name" {
   description = "Glue Data Catalog database exposed through Redshift Spectrum."
   value       = aws_glue_catalog_database.raw.name
+}
+
+output "ingestion_ecr_repository_url" {
+  description = "ECR repository URL for the continuous ingestion container."
+  value       = aws_ecr_repository.ingestion.repository_url
+}
+
+output "ingestion_ecs_cluster_name" {
+  description = "ECS cluster running continuous ingestion."
+  value       = aws_ecs_cluster.ingestion.name
+}
+
+output "ingestion_ecs_service_name" {
+  description = "ECS service that maintains one continuous ingestion task."
+  value       = aws_ecs_service.ingestion.name
+}
+
+output "pipeline_cloudwatch_dashboard" {
+  description = "CloudWatch dashboard for ECS, Kinesis, and Firehose health."
+  value       = aws_cloudwatch_dashboard.pipeline.dashboard_name
 }

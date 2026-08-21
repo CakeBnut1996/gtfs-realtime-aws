@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from uuid import uuid4
 
 from src.config.settings import Settings
@@ -45,4 +46,25 @@ def run_stream_ingestion(settings: Settings) -> int:
         if remaining > 0:
             time.sleep(min(settings.poll_interval_seconds, remaining))
 
+    return total_rows
+
+
+def run_continuous_ingestion(settings: Settings, stop_event: Event) -> int:
+    """Poll and publish snapshots until the service receives a shutdown signal."""
+    total_rows = 0
+    logger.info(
+        "Starting continuous ingestion. poll_interval_seconds=%s",
+        settings.poll_interval_seconds,
+    )
+
+    while not stop_event.is_set():
+        try:
+            total_rows += ingest_snapshot(settings)
+        except Exception:
+            # A transient feed or AWS failure should not permanently stop ingestion.
+            logger.exception("Snapshot ingestion failed; retrying after the poll interval.")
+
+        stop_event.wait(settings.poll_interval_seconds)
+
+    logger.info("Continuous ingestion stopped. total_rows=%s", total_rows)
     return total_rows
