@@ -1,4 +1,4 @@
-"""Kinesis Writer for streaming GTFS snapshot records to AWS Kinesis Data Streams."""
+"""Kinesis Writer for streaming (publishing) GTFS snapshot records to AWS Kinesis Data Streams."""
 
 from __future__ import annotations
 

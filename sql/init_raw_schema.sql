@@ -1,5 +1,5 @@
--- Raw schema bootstrap script for Redshift execution.
--- Provisions the raw schema, raw table, and provides the COPY command from S3 Firehose dumps.
+-- Raw schema bootstrap script for Redshift / PostgreSQL execution.
+-- Provisions the raw schema and vehicle_positions table for GTFS snapshots.
 
 CREATE SCHEMA IF NOT EXISTS raw;
 

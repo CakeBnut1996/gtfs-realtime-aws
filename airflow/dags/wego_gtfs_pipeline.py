@@ -1,8 +1,8 @@
-"""Airflow orchestration for manual WeGo GTFS ingestion and dbt insights.
+"""Airflow orchestration for hourly WeGo GTFS ingestion and dbt speed transformation.
 
-Two DAGs are declared:
-1) wego_gtfs_realtime_ingestion: pulls GTFS snapshots on demand.
-2) wego_gtfs_daily_insights: runs dbt build on demand for vehicle mileage insights.
+The hourly DAG:
+1) Ingests GTFS vehicle position snapshots to S3 / raw database table.
+2) Executes dbt build to transform raw data into vehicle_hourly_speed table in Redshift.
 """
 
 from __future__ import annotations
@@ -27,64 +27,41 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
-from src.config.settings import get_settings
-from src.ingestion.stream_ingestor import run_stream_ingestion
-from src.io.db import build_engine, ensure_raw_schema
+from src.orchestration.run_pipeline import run_dbt_build, run_snapshot_ingest
 
 CHICAGO_TZ = pendulum.timezone("America/Chicago") if pendulum else None
 
 
-def ingest_window_task() -> int:
-    """Run a short ingestion window for GTFS collection."""
-    settings = get_settings()
-    engine = build_engine(settings.database_url)
-    ensure_raw_schema(engine)
-
-    return run_stream_ingestion(
-        engine=engine,
-        gtfs_realtime_url=settings.gtfs_realtime_url,
-        poll_interval_seconds=settings.poll_interval_seconds,
-        stream_window_minutes=settings.stream_window_minutes,
-    )
+def ingest_gtfs_task() -> int:
+    """Fetch GTFS snapshot and store in raw target / S3 bucket."""
+    return run_snapshot_ingest()
 
 
-def run_dbt_insights_task() -> None:
-    """Run dbt build on demand to refresh vehicle mileage and top-vehicle insights."""
+def run_dbt_transformation_task() -> None:
+    """Execute dbt transformations to update vehicle_hourly_speed table."""
     env = os.environ.copy()
     env.setdefault("DBT_PROFILES_DIR", str(PROJECT_ROOT / "dbt" / "profiles"))
-
-    subprocess.run(
-        ["dbt", "build", "--project-dir", str(PROJECT_ROOT / "dbt")],
-        check=True,
-        env=env,
-    )
+    run_dbt_build(str(PROJECT_ROOT / "dbt"))
 
 
 if pendulum:
     with DAG(
-        dag_id="wego_gtfs_realtime_ingestion",
-        description="On-demand ingestion of WeGo GTFS vehicle positions",
+        dag_id="wego_gtfs_hourly_pipeline",
+        description="Hourly DAG to fetch GTFS data and execute dbt vehicle speed transformations in Redshift",
         start_date=datetime(2026, 1, 1, tzinfo=CHICAGO_TZ),
-        schedule=None,
+        schedule="0 * * * *",
         catchup=False,
         max_active_runs=1,
-        tags=["wego", "gtfs", "ingestion"],
-    ) as ingestion_dag:
-        ingest_window = PythonOperator(
-            task_id="ingest_window",
-            python_callable=ingest_window_task,
+        tags=["wego", "gtfs", "hourly", "dbt", "redshift"],
+    ) as hourly_dag:
+        ingest_gtfs = PythonOperator(
+            task_id="ingest_gtfs",
+            python_callable=ingest_gtfs_task,
         )
 
-    with DAG(
-        dag_id="wego_gtfs_daily_insights",
-        description="On-demand dbt build for top mileage bus insights",
-        start_date=datetime(2026, 1, 1, tzinfo=CHICAGO_TZ),
-        schedule=None,
-        catchup=False,
-        max_active_runs=1,
-        tags=["wego", "gtfs", "dbt", "insights"],
-    ) as insights_dag:
-        run_dbt_insights = PythonOperator(
-            task_id="run_dbt_insights",
-            python_callable=run_dbt_insights_task,
+        run_dbt = PythonOperator(
+            task_id="run_dbt_transformation",
+            python_callable=run_dbt_transformation_task,
         )
+
+        ingest_gtfs >> run_dbt

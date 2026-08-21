@@ -1,4 +1,4 @@
-"""Single command-line entrypoint for ingestion and dbt execution."""
+"""Single command-line entrypoint for GTFS stream ingestion and dbt transformations."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import subprocess
 
 from src.config.settings import get_settings
 from src.ingestion.stream_ingestor import run_stream_ingestion
-from src.io.db import build_engine, ensure_raw_schema
 
 logging.basicConfig(
     level=logging.INFO,
@@ -19,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 def run_dbt_build(dbt_project_dir: str) -> None:
-    """Execute dbt build to refresh staging, marts, tests, and docs artifacts."""
+    """Execute dbt build to refresh staging views and marts tables."""
     cmd = ["dbt", "build", "--project-dir", dbt_project_dir]
     logger.info("Running dbt command: %s", " ".join(cmd))
     subprocess.run(cmd, check=True)
@@ -32,7 +31,7 @@ def parse_args() -> argparse.Namespace:
         "--mode",
         choices=["ingest", "dbt", "full", "snapshot"],
         default="full",
-        help="ingest=stream only, dbt=model only, full=stream+dbt, snapshot=single fetch+insert",
+        help="ingest=stream only, dbt=run dbt models only, full=stream+dbt, snapshot=single fetch+insert",
     )
     parser.add_argument(
         "--dbt-project-dir",
@@ -43,35 +42,17 @@ def parse_args() -> argparse.Namespace:
 
 
 def run_snapshot_ingest() -> int:
-    """Ingest one immediate GTFS snapshot for lightweight scheduled jobs."""
-    from uuid import uuid4
-
+    """Ingest one immediate GTFS snapshot to AWS Kinesis Data Stream."""
     from src.io.gtfs_client import fetch_gtfs_realtime_vehicle_positions
+    from src.io.kinesis_writer import write_records_to_kinesis
 
     settings = get_settings()
-    ingest_run_id = f"wego-snapshot-{uuid4().hex[:10]}"
     rows = fetch_gtfs_realtime_vehicle_positions(settings.gtfs_realtime_url)
 
-    kinesis_stream = os.getenv("KINESIS_STREAM_NAME")
-    s3_bucket = os.getenv("S3_BUCKET_NAME")
+    kinesis_stream = os.getenv("KINESIS_STREAM_NAME", "wego-gtfs-stream")
+    inserted = write_records_to_kinesis(kinesis_stream, rows)
 
-    if kinesis_stream:
-        from src.io.kinesis_writer import write_records_to_kinesis
-
-        inserted = write_records_to_kinesis(kinesis_stream, rows)
-    elif s3_bucket:
-        from src.io.s3_writer import write_snapshot_to_s3
-
-        write_snapshot_to_s3(s3_bucket, rows, ingest_run_id)
-        inserted = len(rows)
-    else:
-        from src.io.db import build_engine, ensure_raw_schema, write_vehicle_positions
-
-        engine = build_engine(settings.database_url)
-        ensure_raw_schema(engine)
-        inserted = write_vehicle_positions(engine, rows, ingest_run_id)
-
-    logger.info("Snapshot ingest processed %s rows.", inserted)
+    logger.info("Snapshot ingest processed %s rows into Kinesis.", inserted)
     return inserted
 
 
@@ -81,11 +62,7 @@ def main() -> None:
     settings = get_settings()
 
     if args.mode in {"ingest", "full"}:
-        engine = build_engine(settings.database_url)
-        ensure_raw_schema(engine)
-
         inserted_total = run_stream_ingestion(
-            engine=engine,
             gtfs_realtime_url=settings.gtfs_realtime_url,
             poll_interval_seconds=settings.poll_interval_seconds,
             stream_window_minutes=settings.stream_window_minutes,

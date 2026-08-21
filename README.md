@@ -1,24 +1,13 @@
 # WeGo Transit GTFS-Realtime Pipeline
 
-Production-ready scaffold for Nashville WeGo streaming data ingestion, nightly dbt transformation, AWS infrastructure, and Grafana observability.
+Production-ready scaffold for Nashville WeGo streaming data ingestion, hourly dbt SQL transformations, Redshift target storage, and AWS infrastructure.
 
 ## What this pipeline does
 
-1. Ingests GTFS-Realtime vehicle positions from WeGo into a raw PostgreSQL table.
-2. Runs dbt models nightly at 11:00 PM America/Chicago.
-3. Produces a final insights table with the top-mileage bus for each day plus status metrics.
-4. Adds infrastructure-as-code for AWS deployment and managed observability.
-
-## Why PostgreSQL on AWS
-
-Best fit for this use case: **Amazon RDS PostgreSQL**.
-
-- GTFS pings are append-heavy and work well in row-store Postgres.
-- dbt has first-class support via `dbt-postgres`.
-- SQL window functions are excellent for mileage calculations from sequential GPS points.
-- Easy integration with Airflow, Grafana, and CloudWatch.
-
-If volume grows significantly (multi-city + long retention), evolve to Redshift for marts while keeping raw ingestion in Postgres.
+1. Ingests GTFS-Realtime vehicle positions from WeGo into raw storage (`raw.vehicle_positions` / S3 bucket).
+2. Runs an hourly Airflow DAG (`wego_gtfs_hourly_pipeline`) every hour (`0 * * * *`).
+3. Executes dbt models (`stg_vehicle_positions` and `vehicle_hourly_speed`) to calculate `vehicle_id`, `hour`, and `avg_speed`.
+4. Updates the single Redshift analytics table (`vehicle_hourly_speed`).
 
 ## Repository layout
 
@@ -28,23 +17,21 @@ src/
 	io/             # Database + GTFS API client code
 	ingestion/      # Streaming ingestion loop
 	transforms/     # Shared transformation helpers
-	orchestration/  # CLI entrypoint for ingestion/dbt runs
+	orchestration/  # CLI entrypoint for ingestion and dbt execution
 dbt/
-	models/staging/
-	models/marts/
+	models/staging/ # stg_vehicle_positions view
+	models/marts/   # vehicle_hourly_speed table
 	profiles/
-airflow/dags/     # Airflow DAGs for minutely ingestion + nightly dbt
+airflow/dags/     # Airflow hourly DAG (wego_gtfs_hourly_pipeline)
 infra/terraform/  # AWS infrastructure definitions
-monitoring/grafana/
-sql/              # SQL bootstrap for raw schema
+sql/              # Redshift raw table bootstrap script
 ```
 
 ## Core tables
 
 - `raw.vehicle_positions`: raw GTFS snapshots.
-- `analytics.stg_vehicle_positions`: typed staging view.
-- `analytics.fct_vehicle_daily_mileage`: daily mileage/status per vehicle.
-- `analytics.daily_max_mileage_bus_insights`: one row/day, highest mileage bus + context.
+- `analytics.stg_vehicle_positions`: staging view in dbt.
+- `analytics.vehicle_hourly_speed`: Single target analytics table with `vehicle_id`, `hour`, and `avg_speed`.
 
 ## Local setup
 
@@ -75,20 +62,19 @@ uv run python -m src.orchestration.run_pipeline --mode full
 Useful modes:
 
 - `--mode ingest`: stream window only.
-- `--mode snapshot`: single GTFS pull only.
-- `--mode dbt`: dbt only.
+- `--mode snapshot`: single GTFS snapshot pull.
+- `--mode dbt`: run dbt models only.
 
 ## Scheduling
 
 ### Airflow (recommended)
 
-- `wego_gtfs_realtime_ingestion`: every minute.
-- `wego_gtfs_daily_insights`: daily at `0 23 * * *` in `America/Chicago`.
+- `wego_gtfs_hourly_pipeline`: runs hourly at `0 * * * *` to fetch GTFS data and execute dbt speed transformations in Redshift.
 
 ### GitHub Actions (generic fallback)
 
 - Workflow: `.github/workflows/wego_pipeline.yml`
-- Runs nightly via cron and can be triggered manually.
+- Ingests GTFS snapshot and executes dbt build.
 
 ## AWS deployment with Terraform (S3 + Athena)
 
@@ -102,32 +88,15 @@ terraform apply -var-file=terraform.tfvars
 
 Key resources provisioned:
 
-- S3 data bucket for GTFS raw/Parquet storage
+- S3 data bucket for GTFS raw storage
 - S3 query results bucket (7-day lifecycle retention)
 - Athena workgroup & Glue Catalog database
 - DDL named query for `vehicle_positions`
 
-
-## Grafana monitoring
-
-Included assets:
-
-- Datasource provisioning template for PostgreSQL + CloudWatch.
-- Dashboard JSON tracking:
-	- Daily top-mileage bus trend
-	- Ingestion pings in last 5 minutes
-	- Estimated AWS charges
-
 ## GitHub secrets needed
 
-- `DATABASE_URL`
+- `REDSHIFT_HOST`
+- `REDSHIFT_USER`
+- `REDSHIFT_PASSWORD`
 - `GTFS_REALTIME_URL`
-- `DB_HOST`
-- `DB_PORT`
-- `DB_USER`
-- `DB_PASSWORD`
-- `DB_NAME`
-
-## Notes on 11 PM execution
-
-GitHub Actions cron uses UTC. The workflow is set to `04:00 UTC` which aligns with 11 PM in Nashville during daylight time. During standard time, change to `05:00 UTC` for strict local-time alignment.
+- `KINESIS_STREAM_NAME`

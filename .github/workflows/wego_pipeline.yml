@@ -37,11 +37,12 @@ jobs:
           KINESIS_STREAM_NAME: ${{ secrets.KINESIS_STREAM_NAME }}
         run: uv run python -m src.orchestration.run_pipeline --mode snapshot
 
-      - name: Run dbt build
+      - name: Run dbt transformation
         env:
           REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
           REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
           REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
+          REDSHIFT_DBNAME: ${{ secrets.REDSHIFT_DBNAME }}
           DBT_PROFILES_DIR: dbt/profiles
         run: |
           cp dbt/profiles/profiles.yml.example dbt/profiles/profiles.yml

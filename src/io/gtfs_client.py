@@ -1,4 +1,4 @@
-"""GTFS-Realtime API client for WeGo Transit vehicle positions."""
+"""Fetches real-time data from the GTFS-Realtime API client for WeGo Transit vehicle positions."""
 
 from __future__ import annotations
 

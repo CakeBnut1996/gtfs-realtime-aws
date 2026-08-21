@@ -10,34 +10,19 @@ models:
   - name: stg_vehicle_positions
     description: "Standardized GTFS vehicle position snapshots from raw ingestion."
     columns:
-      - name: record_id
-        tests:
-          - not_null
-          - unique
       - name: vehicle_id
         tests:
           - not_null
 
-  - name: fct_vehicle_daily_mileage
-    description: "Daily mileage and status metrics for each vehicle."
+  - name: vehicle_hourly_speed
+    description: "Hourly average speed calculated for each vehicle."
     columns:
-      - name: service_date
-        tests:
-          - not_null
       - name: vehicle_id
         tests:
           - not_null
-      - name: total_mileage_km
+      - name: hour
         tests:
           - not_null
-
-  - name: daily_max_mileage_bus_insights
-    description: "Daily top-mileage vehicle and associated status context."
-    columns:
-      - name: service_date
-        tests:
-          - not_null
-          - unique
-      - name: top_mileage_vehicle_id
+      - name: avg_speed
         tests:
           - not_null

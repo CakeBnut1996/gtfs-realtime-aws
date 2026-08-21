@@ -36,6 +36,12 @@ class Settings:
     # Airflow can run this repeatedly for continuous ingestion.
     stream_window_minutes: int = int(os.getenv("STREAM_WINDOW_MINUTES", "5"))
 
+    # S3 bucket for storing raw GTFS JSON data and reading hourly stats.
+    s3_bucket_name: str = os.getenv("S3_BUCKET_NAME", "wego-gtfs-raw-data")
+
+    # AWS region for S3 and Redshift resources.
+    aws_region: str = os.getenv("AWS_REGION", "us-east-1")
+
 
 def get_settings() -> Settings:
     """Return immutable settings so every caller uses the same configuration."""
